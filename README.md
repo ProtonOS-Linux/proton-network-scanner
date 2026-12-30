@@ -321,7 +321,7 @@ sudo apt install build-essential pkg-config libxkbcommon-dev libgl1-mesa-dev
 #   cargo zigbuild --release --target x86_64-unknown-linux-gnu.2.31
 #   cargo deb --target x86_64-unknown-linux-gnu --no-build
 # Windows installer (NSIS 3, from Linux or Windows):
-#   makensis -DVERSION=1.6.0 -DEXE=<path to .exe> -DOUTDIR=dist packaging/windows/installer.nsi
+#   makensis -DVERSION=1.6.1 -DEXE=<path to .exe> -DOUTDIR=dist packaging/windows/installer.nsi
 
 git clone https://github.com/ProtonOS-Linux/proton-network-scanner.git
 cd proton-network-scanner

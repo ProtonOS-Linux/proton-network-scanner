@@ -8,6 +8,7 @@
 //!   the internet.
 //! * Files are created with `create_new`, so an existing file — or a symbolic
 //!   link planted at that name — is never overwritten.
+//! * On Linux only the user can read them (mode 600): they list devices and weaknesses.
 
 use std::fmt::Write as _;
 use std::fs::OpenOptions;
@@ -34,16 +35,24 @@ pub fn save(hosts: &[Host], format: Format) -> std::io::Result<PathBuf> {
     save_bytes("proton-ip-scan", ext, body.as_bytes())
 }
 
-/// Save `bytes` as `<prefix>-<YYYYMMDD-HHMMSS>.<ext>` in the Documents (or
-/// home) folder. Never overwrites: an existing name gets `-2`, `-3`… and the
-/// file is created with `create_new`, so a planted symlink is not followed.
+/// Save `bytes` in the Documents (or home) folder, see [`save_in`].
 pub fn save_bytes(prefix: &str, ext: &str, bytes: &[u8]) -> std::io::Result<PathBuf> {
     let dir = dirs::document_dir().or_else(dirs::home_dir).unwrap_or_else(std::env::temp_dir);
+    save_in(&dir, prefix, ext, bytes)
+}
+
+/// Save `bytes` as `<prefix>-<YYYYMMDD-HHMMSS>.<ext>` in `dir`. Never overwrites: an existing name gets `-2`, `-3`… and the
+/// file is created with `create_new`, so a planted symlink is not followed.
+fn save_in(dir: &Path, prefix: &str, ext: &str, bytes: &[u8]) -> std::io::Result<PathBuf> {
     let stamp = timestamp_for_filename(SystemTime::now());
     let mut path = dir.join(format!("{prefix}-{stamp}.{ext}"));
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
     let mut n = 2;
     let mut file = loop {
-        match OpenOptions::new().write(true).create_new(true).open(&path) {
+        match options.open(&path) {
             Ok(f) => break f,
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && n < 100 => {
                 path = dir.join(format!("{prefix}-{stamp}-{n}.{ext}"));
@@ -284,6 +293,18 @@ mod tests {
         assert_eq!(file_uri(Path::new("/home/a b/Report, v1.pdf")), "file:///home/a%20b/Report%2C%20v1.pdf");
     }
     use std::time::Duration;
+
+    #[cfg(unix)]
+    #[test]
+    fn saved_files_are_private_and_never_overwritten() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = std::env::temp_dir().join(format!("pis-save-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let (a, b) = (save_in(&d, "t", "txt", b"1").unwrap(), save_in(&d, "t", "txt", b"2").unwrap());
+        assert_ne!(a, b);
+        assert_eq!(a.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+        let _ = std::fs::remove_dir_all(&d);
+    }
 
     #[test]
     fn csv_injection_is_neutralised() {

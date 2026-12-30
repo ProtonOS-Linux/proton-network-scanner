@@ -211,7 +211,8 @@ impl CveSource {
     }
 }
 
-/// Report text for a CVE source.
+/// Report text for a CVE source, before anything was looked up. During a scan,
+/// [`VulnEvent::CveData`] says what was really used.
 pub fn cve_data_label(source: CveSource) -> String {
     match source {
         CveSource::Online => "NVD (CVSS, CISA KEV) and FIRST EPSS, looked up online during the scan".into(),
@@ -222,6 +223,9 @@ pub fn cve_data_label(source: CveSource) -> String {
         CveSource::Off => "None - configuration checks only".into(),
     }
 }
+
+/// Report text when CVE matching was asked for but no database was available.
+const NO_CVE_DATA: &str = "None - no vulnerability database was available, so CVEs were not checked";
 
 /// Which engine identifies services.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -352,6 +356,9 @@ pub enum VulnEvent {
     Host,
     Service(Box<Service>),
     Finding(Box<Finding>),
+    /// Where the CVE data really came from, when that isn't what was asked for (for example the
+    /// offline database, because NVD could not be reached). Goes into the reports.
+    CveData(String),
     /// Something the user should know (e.g. "NVD unreachable").
     Note(String),
     Finished,
@@ -597,6 +604,8 @@ fn run(opts: &VulnOptions, tx: &Sender<VulnEvent>, progress: &Progress, cancel: 
     // All CVEs of products known only approximately (filtered per service later).
     let mut approx_records: BTreeMap<(String, String), Vec<nvd::CveRecord>> = BTreeMap::new();
     let mut errors = Vec::new();
+    // Notes about products with more CVEs than are listed.
+    let mut too_many = Vec::new();
     let mut use_offline = opts.cve_source == CveSource::Offline;
     let mut db = nvd::VulnDb::new(opts.nvd_api_key.clone());
     if !use_offline {
@@ -607,12 +616,15 @@ fn run(opts: &VulnOptions, tx: &Sender<VulnEvent>, progress: &Progress, cancel: 
                 }
                 let label = users.first().map(|(_, p)| p.label()).unwrap_or_default();
                 progress.set_detail(&format!("NVD: {label}"));
-                let mut list = Vec::new();
+                let (mut list, mut left_out) = (Vec::new(), 0);
                 let mut failed = None;
                 // nginx is filed under two vendors in NVD (nginx, later F5).
                 for cpe_variant in cpe_aliases(cpe) {
                     match db.cves_for_cpe(&cpe_variant, cancel) {
-                        Ok(r) => list.extend(r),
+                        Ok((r, n)) => {
+                            list.extend(r);
+                            left_out += n;
+                        }
                         Err(e) => failed = Some(e),
                     }
                 }
@@ -626,6 +638,13 @@ fn run(opts: &VulnOptions, tx: &Sender<VulnEvent>, progress: &Progress, cancel: 
                 }
                 list.sort_by(|a, b| a.id.cmp(&b.id));
                 list.dedup_by(|a, b| a.id == b.id);
+                if left_out > 0 {
+                    too_many.push(format!(
+                        "{label} has {} known CVEs. Only the {} most urgent ones are listed; update this software.",
+                        list.len() + left_out,
+                        list.len()
+                    ));
+                }
                 records.insert(cpe.clone(), list);
                 progress.done.fetch_add(1, Ordering::Relaxed);
             }
@@ -677,7 +696,11 @@ fn run(opts: &VulnOptions, tx: &Sender<VulnEvent>, progress: &Progress, cancel: 
             by_id.clear();
             approx_records.clear();
             errors.clear();
+            too_many.clear();
         }
+    }
+    for n in too_many {
+        let _ = tx.send(VulnEvent::Note(n));
     }
     if use_offline {
         progress.set(Phase::Lookup, lookups);
@@ -698,6 +721,11 @@ fn run(opts: &VulnOptions, tx: &Sender<VulnEvent>, progress: &Progress, cancel: 
                     approx_records.insert((vendor.clone(), product.clone()), off.lookup_family(vendor, product, fams));
                 }
                 let info = off.info();
+                let _ = tx.send(VulnEvent::CveData(if fallback {
+                    format!("Offline database ({}), because NVD could not be reached", info.label())
+                } else {
+                    format!("Offline database ({})", info.label())
+                }));
                 let mut note = if fallback {
                     format!("NVD could not be reached, so the offline database ({}) was used instead.", info.label())
                 } else {
@@ -709,6 +737,7 @@ fn run(opts: &VulnOptions, tx: &Sender<VulnEvent>, progress: &Progress, cancel: 
                 let _ = tx.send(VulnEvent::Note(note));
             }
             Ok(None) => {
+                let _ = tx.send(VulnEvent::CveData(NO_CVE_DATA.into()));
                 let _ = tx.send(VulnEvent::Note(if fallback {
                     "The vulnerability database could not be reached (no internet connection, or a firewall/proxy blocks \
                      services.nvd.nist.gov) and no offline database is installed. Configuration findings are complete; \
@@ -725,6 +754,7 @@ fn run(opts: &VulnOptions, tx: &Sender<VulnEvent>, progress: &Progress, cancel: 
                 return;
             }
             Err(e) => {
+                let _ = tx.send(VulnEvent::CveData(NO_CVE_DATA.into()));
                 let _ = tx.send(VulnEvent::Note(format!("The offline vulnerability database could not be read: {e}")));
                 for f in script_cves {
                     let _ = tx.send(VulnEvent::Finding(Box::new(f)));
@@ -1387,7 +1417,7 @@ mod nmap_tests {
                 VulnEvent::Service(s) => services.push(*s),
                 VulnEvent::Note(n) => notes.push(n),
                 VulnEvent::Finished => break,
-                VulnEvent::Host => {}
+                VulnEvent::Host | VulnEvent::CveData(_) => {}
             }
         }
         assert!(!notes.iter().any(|n| n.contains("Nmap could not")), "{notes:?}");
@@ -1458,7 +1488,7 @@ mod network_tests {
                 VulnEvent::Note(n) => notes.push(n),
                 VulnEvent::Service(s) => services.push(*s),
                 VulnEvent::Finished => break,
-                VulnEvent::Host => {}
+                VulnEvent::Host | VulnEvent::CveData(_) => {}
             }
         }
         for s in &services {

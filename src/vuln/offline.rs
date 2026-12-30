@@ -18,11 +18,12 @@
 //! and EPSS scores change every day.
 //!
 //! Security: an imported pack may come from anywhere, so it is treated as
-//! untrusted input — size-limited (32 MB compressed, 256 MB unpacked), parsed
-//! with `serde_json`, and every field is validated exactly like data from NVD
+//! untrusted input — size-limited (32 MB compressed, 128 MB unpacked), read
+//! one record at a time so a crafted file can't fill the memory, and every field is validated exactly like data from NVD
 //! (CVE id format, scores clamped, text cleaned and capped, only http(s)
 //! links). The installed copy is written atomically (new file + rename).
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::fs;
 use std::io::Read;
@@ -30,6 +31,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use serde::de::{DeserializeSeed, Error as _, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde_json::{Value, json};
 
 use super::detect::clean;
@@ -79,7 +81,15 @@ const FORMAT: &str = "proton-vulndb";
 /// Largest compressed file accepted.
 const MAX_PACKED: u64 = 32 * 1024 * 1024;
 /// Largest unpacked size accepted (gzip-bomb protection).
-const MAX_UNPACKED: u64 = 256 * 1024 * 1024;
+const MAX_UNPACKED: u64 = 128 * 1024 * 1024;
+/// Most CVEs in a database (a real one has a few thousand).
+const MAX_CVES: usize = 100_000;
+/// Most version rules in a whole database.
+const MAX_RULES: usize = 1_000_000;
+/// Most JSON values in one CVE record (about 11,000 version rules).
+const MAX_RECORD_VALUES: usize = 100_000;
+/// Error text for a file over one of these limits.
+const TOO_BIG: &str = "the database file is too large";
 
 /// A loaded offline database.
 pub struct OfflineDb {
@@ -151,18 +161,23 @@ impl OfflineDb {
 
     /// Unpack and validate a database file (untrusted input: every record is checked).
     pub fn from_bytes(packed: &[u8]) -> Result<OfflineDb, String> {
-        let mut json = Vec::new();
-        flate2::read::GzDecoder::new(packed)
-            .take(MAX_UNPACKED)
-            .read_to_end(&mut json)
-            .map_err(|_| "not a Proton vulnerability database (bad gzip data)".to_string())?;
-        let v: Value =
-            serde_json::from_slice(&json).map_err(|_| "the database file is damaged (bad JSON)".to_string())?;
-        if v["format"] != FORMAT || v["version"] != 1 {
+        // Unpacked and read as a stream: the whole text is never in memory.
+        let text = std::io::BufReader::new(flate2::read::GzDecoder::new(packed).take(MAX_UNPACKED));
+        let mut json = serde_json::Deserializer::from_reader(text);
+        let pack = PackReader.deserialize(&mut json).map_err(|e| {
+            if e.is_io() {
+                "not a Proton vulnerability database (bad gzip data)".to_string()
+            } else if e.to_string().starts_with(TOO_BIG) {
+                TOO_BIG.to_string()
+            } else {
+                "the database file is damaged (bad JSON)".to_string()
+            }
+        })?;
+        if pack.format != FORMAT || pack.version != 1 {
             return Err("not a Proton vulnerability database (wrong format)".into());
         }
-        let created = v["created"].as_u64().ok_or("the database has no creation date")?;
-        let cves: Vec<CveRecord> = v["cves"].as_array().into_iter().flatten().filter_map(record_from_json).collect();
+        let created = pack.created.as_u64().ok_or("the database has no creation date")?;
+        let cves = pack.cves;
         if cves.is_empty() {
             return Err("the database contains no CVEs".into());
         }
@@ -323,6 +338,139 @@ pub fn export_installed() -> Result<PathBuf, String> {
 // ---------------------------------------------------------------------------
 // Serialisation (compact field names keep the file small)
 // ---------------------------------------------------------------------------
+
+/// The parts of a database file, as read (not validated yet, except the records).
+#[derive(Default)]
+struct Pack {
+    format: Value,
+    version: Value,
+    created: Value,
+    cves: Vec<CveRecord>,
+}
+
+/// Reads the outer object of a database file.
+struct PackReader;
+
+impl<'de> DeserializeSeed<'de> for PackReader {
+    type Value = Pack;
+    fn deserialize<D: serde::Deserializer<'de>>(self, d: D) -> Result<Pack, D::Error> {
+        d.deserialize_map(self)
+    }
+}
+
+impl<'de> Visitor<'de> for PackReader {
+    type Value = Pack;
+    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("a vulnerability database")
+    }
+    fn visit_map<A: MapAccess<'de>>(self, mut m: A) -> Result<Pack, A::Error> {
+        let mut pack = Pack::default();
+        let few = Cell::new(100);
+        while let Some(key) = m.next_key::<String>()? {
+            match key.as_str() {
+                "format" => pack.format = m.next_value_seed(LimitedValue(&few))?,
+                "version" => pack.version = m.next_value_seed(LimitedValue(&few))?,
+                "created" => pack.created = m.next_value_seed(LimitedValue(&few))?,
+                "cves" => pack.cves = m.next_value_seed(RecordsReader)?,
+                _ => {
+                    m.next_value::<IgnoredAny>()?;
+                }
+            }
+        }
+        Ok(pack)
+    }
+}
+
+/// Reads the list of CVEs, checking and shrinking each record before the next one is read.
+struct RecordsReader;
+
+impl<'de> DeserializeSeed<'de> for RecordsReader {
+    type Value = Vec<CveRecord>;
+    fn deserialize<D: serde::Deserializer<'de>>(self, d: D) -> Result<Vec<CveRecord>, D::Error> {
+        d.deserialize_seq(self)
+    }
+}
+
+impl<'de> Visitor<'de> for RecordsReader {
+    type Value = Vec<CveRecord>;
+    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("a list of CVEs")
+    }
+    fn visit_seq<A: SeqAccess<'de>>(self, mut s: A) -> Result<Vec<CveRecord>, A::Error> {
+        let mut out = Vec::new();
+        let mut rules = 0;
+        loop {
+            let left = Cell::new(MAX_RECORD_VALUES);
+            let Some(v) = s.next_element_seed(LimitedValue(&left))? else { return Ok(out) };
+            if let Some(r) = record_from_json(&v) {
+                rules += r.rules.len();
+                if out.len() >= MAX_CVES || rules > MAX_RULES {
+                    return Err(A::Error::custom(TOO_BIG));
+                }
+                out.push(r);
+            }
+        }
+    }
+}
+
+/// Reads any JSON value like `Value` does, but gives up after a number of values. A few bytes of
+/// JSON (`[],[],[]…`) can otherwise take twenty times as much memory.
+struct LimitedValue<'a>(&'a Cell<usize>);
+
+impl LimitedValue<'_> {
+    /// Count one value.
+    fn count<E: serde::de::Error>(&self) -> Result<(), E> {
+        self.0.set(self.0.get().checked_sub(1).ok_or_else(|| E::custom(TOO_BIG))?);
+        Ok(())
+    }
+}
+
+impl<'de> DeserializeSeed<'de> for LimitedValue<'_> {
+    type Value = Value;
+    fn deserialize<D: serde::Deserializer<'de>>(self, d: D) -> Result<Value, D::Error> {
+        self.count()?;
+        d.deserialize_any(self)
+    }
+}
+
+impl<'de> Visitor<'de> for LimitedValue<'_> {
+    type Value = Value;
+    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("a JSON value")
+    }
+    fn visit_bool<E>(self, v: bool) -> Result<Value, E> {
+        Ok(v.into())
+    }
+    fn visit_i64<E>(self, v: i64) -> Result<Value, E> {
+        Ok(v.into())
+    }
+    fn visit_u64<E>(self, v: u64) -> Result<Value, E> {
+        Ok(v.into())
+    }
+    fn visit_f64<E>(self, v: f64) -> Result<Value, E> {
+        Ok(v.into())
+    }
+    fn visit_str<E>(self, v: &str) -> Result<Value, E> {
+        Ok(v.into())
+    }
+    fn visit_unit<E>(self) -> Result<Value, E> {
+        Ok(Value::Null)
+    }
+    fn visit_seq<A: SeqAccess<'de>>(self, mut s: A) -> Result<Value, A::Error> {
+        let mut out = Vec::new();
+        while let Some(v) = s.next_element_seed(LimitedValue(self.0))? {
+            out.push(v);
+        }
+        Ok(Value::Array(out))
+    }
+    fn visit_map<A: MapAccess<'de>>(self, mut m: A) -> Result<Value, A::Error> {
+        let mut out = serde_json::Map::new();
+        while let Some(k) = m.next_key::<String>()? {
+            out.insert(k, m.next_value_seed(LimitedValue(self.0))?);
+        }
+        Ok(Value::Object(out))
+    }
+}
 
 /// One CVE record as JSON for writing a database file.
 fn record_to_json(c: &CveRecord) -> Value {
@@ -520,6 +668,24 @@ mod tests {
         assert_eq!(c.epss.unwrap().probability, 1.0);
         assert_eq!(c.references, vec!["https://ok.example".to_string()]);
         assert!(!c.description.contains('\u{1b}'));
+    }
+
+    /// A tiny file that unpacks to something huge is refused early (review 2026-12-30, N4).
+    #[test]
+    fn oversized_packs_are_refused() {
+        let pack = |cves: &str| {
+            let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+            let doc = format!(r#"{{"created":1,"cves":[{cves}],"format":"{FORMAT}","version":1}}"#);
+            std::io::Write::write_all(&mut enc, doc.as_bytes()).unwrap();
+            OfflineDb::from_bytes(&enc.finish().unwrap()).err()
+        };
+        // One record with millions of empty lists.
+        let bomb = format!(r#"{{"id":"CVE-2024-0001","m":[{}[]]}}"#, "[],".repeat(5_000_000));
+        assert_eq!(pack(&bomb).as_deref(), Some(TOO_BIG));
+        // Too many records.
+        let many = vec![r#"{"id":"CVE-2024-0001"}"#; MAX_CVES + 1].join(",");
+        assert_eq!(pack(&many).as_deref(), Some(TOO_BIG));
+        assert_eq!(pack(r#"{"id":"CVE-2024-0001"}"#), None);
     }
 
     /// Writes a small sample pack when `PROTON_PACK_OUT` is set (used to test

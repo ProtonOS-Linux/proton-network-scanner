@@ -10,6 +10,46 @@ use rust_xlsxwriter::{Color, Format, FormatAlign, FormatBorder, Workbook, Worksh
 use super::{METHOD_NOTES, ReportData};
 use crate::vuln::score::Severity;
 
+/// Most characters written to one cell. Excel allows 32,767; a longer text would make the whole
+/// report fail.
+const MAX_CELL: usize = 32_000;
+
+/// `text`, shortened when it is too long for one cell (counted the way Excel does, in UTF-16).
+fn fit(text: &str) -> String {
+    if text.len() <= MAX_CELL {
+        return text.to_string();
+    }
+    let mut used = 0;
+    let mut out: String = text
+        .chars()
+        .take_while(|c| {
+            used += c.len_utf16();
+            used <= MAX_CELL
+        })
+        .collect();
+    if out.len() < text.len() {
+        out.push_str("\n… (shortened: too long for one Excel cell)");
+    }
+    out
+}
+
+/// One item per line, as many as fit in a cell, then how many were left out.
+fn fit_lines(items: &[String]) -> String {
+    let mut used = 0;
+    let shown = items
+        .iter()
+        .take_while(|i| {
+            used += i.encode_utf16().count() + 1;
+            used <= MAX_CELL
+        })
+        .count();
+    let mut out = items[..shown].join("\n");
+    if shown < items.len() {
+        out.push_str(&format!("\n… and {} more (see the Findings sheet)", items.len() - shown));
+    }
+    out
+}
+
 /// Build the workbook in memory.
 pub fn build(d: &ReportData<'_>) -> Result<Vec<u8>, XlsxError> {
     let mut wb = Workbook::new();
@@ -58,7 +98,7 @@ pub fn build(d: &ReportData<'_>) -> Result<Vec<u8>, XlsxError> {
     let mut row = 2;
     for (k, v) in info {
         ws.write_string_with_format(row, 0, k, &bold)?;
-        ws.write_string(row, 1, v)?;
+        ws.write_string(row, 1, fit(&v))?;
         row += 1;
     }
     row += 1;
@@ -74,7 +114,7 @@ pub fn build(d: &ReportData<'_>) -> Result<Vec<u8>, XlsxError> {
         ws.write_string_with_format(row, 0, "Notes", &bold)?;
         for n in d.notes {
             row += 1;
-            ws.write_string_with_format(row, 1, n, &wrap)?;
+            ws.write_string_with_format(row, 1, fit(n), &wrap)?;
         }
     }
 
@@ -165,9 +205,9 @@ pub fn build(d: &ReportData<'_>) -> Result<Vec<u8>, XlsxError> {
         ws.write_number_with_format(r, 11, r1(f.ppr), &num1)?;
         ws.write_string(r, 12, if f.kev { "Yes" } else { "" })?;
         ws.write_string(r, 13, f.published.as_deref().unwrap_or(""))?;
-        ws.write_string_with_format(r, 14, &f.description, &wrap)?;
-        ws.write_string_with_format(r, 15, &f.solution, &wrap)?;
-        ws.write_string_with_format(r, 16, &f.evidence, &wrap)?;
+        ws.write_string_with_format(r, 14, fit(&f.description), &wrap)?;
+        ws.write_string_with_format(r, 15, fit(&f.solution), &wrap)?;
+        ws.write_string_with_format(r, 16, fit(&f.evidence), &wrap)?;
         ws.write_string_with_format(r, 17, f.references.join("\n"), &wrap)?;
         ws.write_string(r, 18, f.confidence.label())?;
         ws.write_string_with_format(r, 19, if f.reviewed { "Yes" } else { "" }, &green)?;
@@ -207,7 +247,7 @@ pub fn build(d: &ReportData<'_>) -> Result<Vec<u8>, XlsxError> {
         ws.write_string_with_format(r, 1, &f.id, &wrap)?;
         ws.write_string_with_format(r, 2, &f.title, &wrap)?;
         let locs: Vec<String> = g.locations.iter().map(|(ip, p)| format!("{ip}:{p}")).collect();
-        ws.write_string_with_format(r, 3, locs.join("\n"), &wrap)?;
+        ws.write_string_with_format(r, 3, fit_lines(&locs), &wrap)?;
         cvss_cells(ws, r, 4, f, &num1)?;
         epss_cell(ws, r, 6, f, &pct)?;
         ws.write_number_with_format(r, 7, r1(f.ppr), &num1)?;
@@ -217,7 +257,7 @@ pub fn build(d: &ReportData<'_>) -> Result<Vec<u8>, XlsxError> {
         ws.write_string_with_format(
             r,
             11,
-            d.comments(&f.id).iter().map(|(loc, t)| format!("{loc}: {t}")).collect::<Vec<_>>().join("\n"),
+            fit_lines(&d.comments(&f.id).iter().map(|(loc, t)| format!("{loc}: {t}")).collect::<Vec<_>>()),
             &green_wrap,
         )?;
     }
@@ -237,7 +277,7 @@ pub fn build(d: &ReportData<'_>) -> Result<Vec<u8>, XlsxError> {
         ws.write_string(r, 0, s.ip.to_string())?;
         ws.write_number(r, 1, f64::from(s.port))?;
         ws.write_string(r, 2, &s.name)?;
-        ws.write_string(r, 3, s.products.iter().map(|p| p.label()).collect::<Vec<_>>().join(", "))?;
+        ws.write_string(r, 3, fit(&s.products.iter().map(|p| p.label()).collect::<Vec<_>>().join(", ")))?;
         ws.write_string(r, 4, s.products.iter().filter_map(|p| p.cpe.clone()).collect::<Vec<_>>().join("\n"))?;
         ws.write_string(r, 5, s.banner.as_deref().unwrap_or(""))?;
     }
@@ -290,4 +330,23 @@ fn r1(v: f32) -> f64 {
 /// f32 → f64 rounded to 5 decimals (EPSS precision).
 fn r5(v: f32) -> f64 {
     (f64::from(v) * 100_000.0).round() / 100_000.0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn long_cells_are_shortened() {
+        assert_eq!(fit("short"), "short");
+        let long = fit(&"é😀".repeat(20_000));
+        assert!(long.encode_utf16().count() < 32_767 && long.contains("shortened"));
+        // 5,000 affected hosts: as many as fit, and the number left out.
+        let hosts: Vec<String> = (0..5_000).map(|i| format!("192.168.{}.{}:443", i / 250, i % 250)).collect();
+        let cell = fit_lines(&hosts);
+        let shown = cell.lines().count() - 1;
+        assert!(cell.encode_utf16().count() < 32_767);
+        assert!(cell.ends_with(&format!("… and {} more (see the Findings sheet)", 5_000 - shown)));
+        assert_eq!(fit_lines(&hosts[..2]), "192.168.0.0:443\n192.168.0.1:443");
+    }
 }

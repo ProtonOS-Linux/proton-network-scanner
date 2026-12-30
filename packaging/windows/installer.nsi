@@ -112,9 +112,11 @@ Section "${APPNAME} (required)" SecApp
   WriteRegDWORD HKLM "${UNINSTKEY}" "NoRepair" 1
   WriteRegDWORD HKLM "${UNINSTKEY}" "EstimatedSize" 30000
 
-  ; Firewall: allow answers from devices on private/domain networks only.
-  nsExec::Exec 'netsh advfirewall firewall delete rule name="${FWRULE}"'
-  nsExec::Exec 'netsh advfirewall firewall add rule name="${FWRULE}" dir=in action=allow program="$INSTDIR\proton-ip-scanner.exe" enable=yes profile=private,domain description="Lets Proton IP Scanner receive replies from devices on your local network (not on public networks)."'
+  ; Firewall: allow answers from devices on private/domain networks only. netsh is started by its
+  ; full path: with only a name, Windows would first look next to this installer (usually the
+  ; Downloads folder), and a fake netsh.exe there would run as administrator.
+  nsExec::Exec '"$SYSDIR\netsh.exe" advfirewall firewall delete rule name="${FWRULE}"'
+  nsExec::Exec '"$SYSDIR\netsh.exe" advfirewall firewall add rule name="${FWRULE}" dir=in action=allow program="$INSTDIR\proton-ip-scanner.exe" enable=yes profile=private,domain description="Lets Proton IP Scanner receive replies from devices on your local network (not on public networks)."'
 SectionEnd
 
 Section "Desktop shortcut" SecDesktop
@@ -130,7 +132,7 @@ SectionEnd
 Section "Uninstall"
   SetRegView 64
   SetShellVarContext all
-  nsExec::Exec 'netsh advfirewall firewall delete rule name="${FWRULE}"'
+  nsExec::Exec '"$SYSDIR\netsh.exe" advfirewall firewall delete rule name="${FWRULE}"'
   Delete "$SMPROGRAMS\${APPNAME}.lnk"
   Delete "$DESKTOP\${APPNAME}.lnk"
   Delete "$INSTDIR\proton-ip-scanner.exe"
