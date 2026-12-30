@@ -76,7 +76,8 @@ Example: [sample PDF report](docs/sample-report.pdf) (demo data).
 - **Slow probing** so scans are not blocked: *Normal*, *Polite* (fewer probes, random pauses) or
   *Slow / stealthy* (1–2 probes at a time, 1–3 s random pauses, shuffled order).
 - **Reports**: Excel workbook (Summary, Top 10, Findings, Vulnerabilities, Services, Method) and a
-  branded **PDF** (summary, Top 10, every finding with affected hosts, services, methodology).
+  branded **PDF** (summary, Top 10, every finding with affected hosts, services, methodology). They name
+  the vulnerability database that was really used.
 
 ### Safe and light
 - **Never needs root or administrator rights.** Nothing runs in the background. The only external program
@@ -84,6 +85,9 @@ Example: [sample PDF report](docs/sample-report.pdf) (demo data).
   only for that one Nmap run.
 - Online lookups send **only product names/versions and CVE numbers** — never IP addresses or results.
   They can be switched off.
+- **Leaves printers and machine controls alone**: raw printing ports (9100-9107) and common industrial control
+  ports are only reported as open. Nothing is sent to them, so no junk pages are printed.
+- Saved reports, device lists and exported databases are readable only by you (Linux).
 - Uses **no CPU when idle**; a full vulnerability assessment from the command line uses ~9 MB of memory.
 - See [docs/SECURITY-REVIEW.md](docs/SECURITY-REVIEW.md).
 
@@ -141,6 +145,7 @@ sometimes classified as "hacking tools"), report the false positive at
 2. Pick ports (the 52-port *Standard* set is a good start), a speed and the engine (*Built-in*, or *Nmap*
    if it is installed).
 3. Press **▶ Start assessment**. Findings appear as they are found; CVE lookups run at the end.
+   When a product has more than 400 known CVEs, the most urgent ones are listed and a note gives the total.
 4. Click a finding to see its details. Tick **Reviewed** and write a **comment** (e.g. "patched, false
    positive") — the *Review* column then shows **✔ Done**, and both are printed in the reports.
 5. **Export report** → Excel or PDF. It is saved in your Documents folder, and the folder opens with the
@@ -317,7 +322,7 @@ Needs **Rust 1.95+** (Debian's packaged rustc is older) ([rustup](https://rustup
 # Linux build dependencies (Debian/Ubuntu)
 sudo apt install build-essential pkg-config libxkbcommon-dev libgl1-mesa-dev
 # Release builds use cargo-zigbuild so the binary runs on glibc 2.30+:
-#   pip install ziglang && cargo install cargo-zigbuild cargo-deb
+#   pip install ziglang && cargo install cargo-zigbuild cargo-deb --locked   (versions used: .github/workflows/ci.yml)
 #   cargo zigbuild --release --target x86_64-unknown-linux-gnu.2.31
 #   cargo deb --target x86_64-unknown-linux-gnu --no-build
 # Windows installer (NSIS 3, from Linux or Windows):
@@ -327,7 +332,7 @@ git clone https://github.com/ProtonOS-Linux/proton-network-scanner.git
 cd proton-network-scanner
 cargo test
 cargo build --release                 # target/release/proton-ip-scanner
-cargo install cargo-deb && cargo deb  # target/debian/*.deb
+cargo install cargo-deb --locked && cargo deb  # target/debian/*.deb
 ```
 
 Windows: install Rust with rustup, then `cargo build --release` gives `proton-ip-scanner.exe`.

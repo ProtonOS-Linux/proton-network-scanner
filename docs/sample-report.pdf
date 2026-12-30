@@ -16,7 +16,7 @@ endobj
 << /Type /Font /Subtype /Type1 /BaseFont /Courier /Encoding /WinAnsiEncoding >>
 endobj
 6 0 obj
-<< /Title (Vulnerability Assessment Report) /Producer (Proton IP Scanner 1.6.0) >>
+<< /Title (Vulnerability Assessment Report) /Producer (Proton IP Scanner 1.6.1) >>
 endobj
 7 0 obj
 << /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R >> >> /Contents 8 0 R >>
@@ -27,7 +27,7 @@ stream
 0.745 0.094 0.549 rg 0.00 746.00 595.00 96.00 re f
 0.431 0.055 0.322 rg 0.00 742.00 595.00 4.00 re f
 BT /F2 22.0 Tf 1.000 1.000 1.000 rg 48.00 792.00 Td (Vulnerability Assessment Report) Tj ET
-BT /F1 10.0 Tf 1.000 0.894 0.961 rg 48.00 770.00 Td (Proton IP Scanner 1.6.0  |  2026-11-06 15:57 UTC) Tj ET
+BT /F1 10.0 Tf 1.000 0.894 0.961 rg 48.00 770.00 Td (Proton IP Scanner 1.6.1  |  2026-12-30 21:34 UTC) Tj ET
 BT /F2 9.0 Tf 0.373 0.400 0.451 rg 48.00 715.00 Td (Targets) Tj ET
 BT /F1 9.0 Tf 0.118 0.129 0.161 rg 158.00 715.00 Td (192.168.1.1-254 \(DEMO DATA\)) Tj ET
 BT /F2 9.0 Tf 0.373 0.400 0.451 rg 48.00 700.00 Td (Hosts assessed) Tj ET

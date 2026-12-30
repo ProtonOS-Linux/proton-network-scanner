@@ -1,18 +1,18 @@
 # Security & resource review — Proton IP Scanner 1.6.1
 
-Reviewed: 2026-11-06 · Scope: all code in `src/`, the dependency tree (413 crates in `Cargo.lock`), packaging.
+Reviewed: 2026-12-30 · Scope: all code in `src/`, the dependency tree (420 crates in `Cargo.lock`), packaging.
 Covers 1.0, the 1.1 additions (vulnerability scanner, reports, ping test, mDNS/LLMNR names), the 1.2 additions
 (offline CVE database, UPnP names, router DNS, multicast name sweep, no cross-scan cache), the 1.3 installers,
 the 1.4 optional Nmap engine (section 17), the 1.5 confidence labels / "needs manual check" findings, and the
-1.6 review marks, comments and "show in folder" (section 18).
+1.6 review marks, comments and "show in folder" (section 18), and the full review before 1.6.1 (section 19).
 
 ## Result
 
 | Check | Result |
 |---|---|
-| `cargo audit` (RustSec database, 1 422 advisories, 413 crates) | **0 vulnerabilities, 0 warnings** |
+| `cargo audit` (RustSec database, 1 712 advisories, 420 crates) | **0 vulnerabilities, 0 warnings** |
 | `cargo clippy --all-targets -D warnings` | **clean** |
-| Unit + integration tests | **95 passed** (2 ignored: need a real network / internet), incl. runs against real Nmap 7.94 |
+| Unit + integration tests | **101 passed** (2 ignored: need a real network / internet), incl. runs against real Nmap 7.94 |
 | Fuzz tests (random + mutated input) | 20 000 random inputs × 10 parsers (incl. SSDP, UPnP XML, mDNS records), 30 000 mutated mDNS/NetBIOS replies, 5 000 random JSON documents, 6 000 random/garbage offline-database files, 3 000 mutated Nmap XML outputs — **no panics** |
 | Runs as root / admin | **The app never does.** Only when you tick *Deep scan* (Nmap engine) is **one Nmap process** started through `pkexec` (Linux, password prompt) — nothing else, nothing in the background |
 | Shell / external commands | **No shell.** Only Nmap (optional, if installed and chosen) with a fixed argument list, the desktop browser for URLs built from a parsed IP + port or `http(s)://` links from NVD, and the file manager to show a saved report (section 18) |
@@ -70,21 +70,20 @@ computer.** Online lookups can be switched off (checkbox / `--offline`).
   self-signed ones), never uses a proxy and never follows redirects. It is a separate client from
   the vulnerability-database client, which always verifies TLS.
 
-### 6. Disk cache — handled
-NVD/EPSS answers are cached for 24 h in the user's cache folder. File names are derived from CPE
-names with every character except letters, digits and `.` replaced by `_` (no path separators, so
-no path traversal). Writes go to a new temporary file (`create_new`) and are renamed into place;
-cache files over 32 MiB are ignored. The cache holds only public data.
+### 6. Disk cache — removed
+Version 1.1 cached NVD/EPSS answers for 24 h. Since 1.2 nothing is cached (section 12).
 
 ### 7. Reports (PDF, Excel, CSV, HTML) — handled
 * **PDF** is written by our own small writer. Every string is escaped (`(`, `)`, `\` and non-ASCII
   as octal), so text such as `) Tj ET` from a banner cannot break out of a text object. Structure is
   verified by `qpdf --check` and a test that checks every cross-reference offset.
 * **Excel**: all text is written with `write_string`, which stores it as text; a value such as
-  `=HYPERLINK(…)` is shown literally, never evaluated.
+  `=HYPERLINK(…)` is shown literally, never evaluated. Text too long for one Excel cell is shortened with a note;
+  every affected host is on the *Findings* sheet.
 * CSV: cells quoted and formula characters neutralised. HTML: every value escaped.
 * All files are created with `create_new` in the Documents (or home) folder: an existing file or a
-  planted symlink is never overwritten.
+  planted symlink is never overwritten. On Linux only the user can read them (mode 600, since 1.6.1).
+* Reports name the CVE source that was really used, for example the offline database when NVD could not be reached.
 
 ### 8. Resource exhaustion — handled
 * IP ranges capped at 65 536 addresses; port scans at 17 M checks, generated lazily (no big lists).
@@ -107,8 +106,9 @@ for a /24), then 2.5 s of listening. Only answers from addresses inside the scan
 Skipped for ranges over 4 096 addresses and for vulnerability scans.
 
 ### 11. Offline vulnerability database (new in 1.2) — handled
-* An imported file is **untrusted**: max 32 MB compressed / 256 MB unpacked (gzip bomb protection),
-  must carry the `proton-vulndb` format marker, and every record is validated like live NVD data (CVE id
+* An imported file is **untrusted**: max 32 MB compressed / 128 MB unpacked, 100 000 CVEs and
+  1 million version rules. It is read as a stream, one record at a time and with a limit per record, so a small
+  crafted file can't fill the memory (a 38 KB test file: refused at 13 MB, was 780 MB before 1.6.1). It must carry the `proton-vulndb` format marker, and every record is validated like live NVD data (CVE id
   format, scores clamped, text cleaned, only http(s) links, ≤ 2 000 version rules per CVE).
 * It is installed into the user's own data folder by writing a new file and renaming it (atomic).
 * Downloading it sends only product names (no versions, no addresses) to NVD and CVE ids to FIRST.
@@ -127,7 +127,8 @@ means no partially-selected, mis-copied IP addresses.)
 ### 14. Installers and updates (new in 1.3)
 * **Windows installer** (NSIS): needs administrator rights once, to write to Program Files and add the
   uninstall entry. It adds one firewall rule, scoped to the scanner's own .exe and to **private/domain**
-  networks only — public Wi-Fi stays fully protected. The uninstaller removes the files, shortcuts, registry
+  networks only — public Wi-Fi stays fully protected. Windows' `netsh.exe` is started by its full path, so a file
+  with that name next to the installer is never run (since 1.6.1). The uninstaller removes the files, shortcuts, registry
   entry and the firewall rule. The app's manifest requests `asInvoker`: it never runs elevated.
 * **Unsigned builds** trigger SmartScreen's "unknown publisher" dialog. That is a reputation check, not a
   detection. The release workflow can sign with a code-signing certificate stored as a repository secret;
@@ -213,6 +214,16 @@ only *recommends* it and the app links to nmap.org.
   `"`, so the quoting cannot be broken. These run on a background thread and are waited for (no leftover
   processes); a missing program only means the folder does not open.
 
+### 19. Full review before 1.6.1
+All code was read again against [Project CodeGuard](https://project-codeguard.org)'s rules. Fixed: raw printing and
+industrial ports (section 5), private reports and long Excel cells (7), the offline database limits (11), the
+installer (14), CVE lists over 400 entries (3), the CVE source in reports (7), and library updates.
+Build tools and GitHub Actions are pinned to exact versions; Dependabot proposes updates.
+
+Tested on Debian 13.8 with the release package: upgrade from 1.6.0, scans of a small test network with a fake
+printer and industrial controller (which received nothing), both reports, and the window. The Windows build passes
+the tests in CI; the installer itself was not run on Windows in this review.
+
 ## Known limitations (accepted)
 
 * **Version-based CVE matching**: like remote version checks in other scanners, CVEs are matched from
@@ -248,6 +259,8 @@ Measured on a 2-core VM with no GPU, release build.
 | CLI: /24 discovery + 28 common ports | 0.15 s CPU total | 9 MB peak |
 | CLI: vulnerability assessment of 4 services, PDF report | **0.01 s CPU total** | **8.8 MB peak** |
 | CLI: /24 discovery + name sweep + common ports (1.2) | 0.31 s CPU total | 9.1 MB peak |
+| CLI: /24 discovery, then all 65 535 ports on 5 devices (1.6.1) | — | 10 MB peak |
+| CLI: importing a 6 000-CVE database (1.6.1) | 0.6 s total | 331 MB peak, for a moment |
 | GUI after an assessment | — | 132 MB total in the VM* |
 | CLI: assessment with the Nmap engine (4 services) | 10.7 s total, Nmap does the work | **9.2 MB** peak (Proton) |
 
