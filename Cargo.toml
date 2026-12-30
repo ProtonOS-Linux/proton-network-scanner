@@ -1,6 +1,6 @@
 [package]
 name = "proton-ip-scanner"
-version = "1.6.0"
+version = "1.6.1"
 edition = "2024"
 rust-version = "1.95"
 description = "Fast, friendly network and vulnerability scanner: devices, MAC addresses, names, open ports, CVEs (CVSS v4, EPSS) and reports."
@@ -25,6 +25,8 @@ dirs = "7"
 ureq = { version = "3.5", default-features = false, features = ["rustls", "gzip", "platform-verifier"] }
 # Parsing NVD / EPSS responses and the local lookup cache.
 serde_json = "1"
+# Reading the offline database piece by piece (already used by serde_json).
+serde = { version = "1", default-features = false, features = ["std"] }
 # Parses Nmap's XML output (read-only tree, no external entities, no network).
 roxmltree = "0.21"
 # Compressing the offline vulnerability database (already used by ureq).

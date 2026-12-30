@@ -347,6 +347,7 @@ fn run_vuln(
         deep,
     });
     let (mut findings, mut services, mut notes, mut hosts) = (Vec::new(), Vec::new(), Vec::new(), 0usize);
+    let mut cve_data = crate::vuln::cve_data_label(cve_source);
     let mut last_phase = None;
     loop {
         match job.rx.recv_timeout(std::time::Duration::from_millis(500)) {
@@ -354,6 +355,7 @@ fn run_vuln(
             Ok(VulnEvent::Service(s)) => services.push(*s),
             Ok(VulnEvent::Finding(f)) => findings.push(*f),
             Ok(VulnEvent::Note(n)) => notes.push(n),
+            Ok(VulnEvent::CveData(d)) => cve_data = d,
             Ok(VulnEvent::Finished) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
         }
@@ -396,7 +398,7 @@ fn run_vuln(
             speed: vuln::engine_label(speed, engine, deep),
             duration_secs: job.elapsed().as_secs_f64(),
             hosts,
-            cve_data: crate::vuln::cve_data_label(cve_source),
+            cve_data,
             services: &services,
             findings: &findings,
             top10: &top,

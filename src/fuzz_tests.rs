@@ -44,8 +44,7 @@ fn json_parsers_never_panic() {
     ];
     for s in shapes {
         let v: serde_json::Value = serde_json::from_str(s).unwrap();
-        let (_, recs) = nvd::parse_nvd(&v);
-        for r in recs {
+        for r in nvd::parse_nvd(&v).records {
             assert!(r.cvss.is_none_or(|c| (0.0..=10.0).contains(&c.score)), "score must be clamped");
         }
         for (_, e) in nvd::parse_epss(&v) {

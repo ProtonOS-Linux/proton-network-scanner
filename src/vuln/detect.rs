@@ -15,6 +15,7 @@
 //! | 1883 | MQTT CONNECT without credentials (if "safe login checks" is on) |
 //! | 2375 | Docker Engine API `GET /version` |
 //! | 9200 | Elasticsearch `GET /` |
+//! | 9100–9107 (raw printing), 102, 502, 20000, 44818 (industrial control) | **nothing is sent**; only reported as open (see [`hands_off`]) |
 //! | other | read the greeting; if silent, one neutral probe tells Redis / memcached / HTTP / HTTPS apart |
 //!
 //! The detected software is turned into a **CPE name** — the identifier NVD
@@ -124,12 +125,23 @@ const HTTPS_PORTS: [u16; 7] = [443, 4443, 5001, 8443, 9443, 10443, 7443];
 const HTTP_PORTS: [u16; 17] =
     [80, 81, 591, 2375, 3000, 5000, 7547, 8000, 8008, 8080, 8081, 8088, 8090, 8888, 9000, 9200, 32400];
 
+/// Ports we never talk to: they are reported as open, but not even a greeting is read.
+///
+/// * 9100–9107: raw printing. A printer prints whatever arrives, so a harmless-looking question
+///   comes out as a page of text. Nmap leaves these ports out for the same reason.
+/// * 102 (Siemens S7), 502 (Modbus), 20000 (DNP3), 44818 (EtherNet/IP): machine and building
+///   control. Some of these devices stop working when they receive something unexpected.
+pub fn hands_off(port: u16) -> bool {
+    matches!(port, 9100..=9107 | 102 | 502 | 20_000 | 44_818)
+}
+
 /// Identify the service on `ip:port` and run the checks that apply to it.
 pub fn probe(ip: Ipv4Addr, port: u16, ctx: &ProbeCtx) -> (Service, Vec<Finding>) {
     let mut svc = Service { ip, port, name: label_for(port), products: Vec::new(), banner: None, nse: Vec::new() };
     let mut findings = Vec::new();
 
     match port {
+        p if hands_off(p) => {}
         p if HTTPS_PORTS.contains(&p) => http_probe(&mut svc, &mut findings, ctx, "https"),
         p if HTTP_PORTS.contains(&p) => http_probe(&mut svc, &mut findings, ctx, "http"),
         3306 => mysql_probe(&mut svc, &mut findings, ctx),
@@ -743,6 +755,22 @@ mod tests {
         assert_eq!(json_str(r#"{"version":{"number":"7.10.2"}}"#, &["version", "number"]).as_deref(), Some("7.10.2"));
         assert_eq!(json_str("not json", &["x"]), None);
         assert_eq!(clean("a\u{1b}[31mb\r\n", 10), "a[31mb");
+    }
+
+    /// Printers print what they receive, so nothing may be sent (review 2026-12-30, N1). Uses the
+    /// real port 9107, or another of the range when it is taken.
+    #[test]
+    fn printers_and_controllers_are_left_alone() {
+        assert!(hands_off(9100) && hands_off(502) && !hands_off(9200) && !hands_off(80));
+        let Some(l) = (9100..=9107).rev().find_map(|p| std::net::TcpListener::bind(("127.0.0.1", p)).ok()) else {
+            return;
+        };
+        l.set_nonblocking(true).unwrap();
+        let port = l.local_addr().unwrap().port();
+        let (svc, findings) = probe(Ipv4Addr::LOCALHOST, port, &ProbeCtx::new(Duration::from_millis(200), true));
+        assert_eq!(svc.name, "Printer (raw)");
+        assert!(findings.is_empty());
+        assert!(l.accept().is_err(), "no connection may be made");
     }
 
     /// End-to-end: a fake FTP server that allows anonymous login.

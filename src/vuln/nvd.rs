@@ -35,8 +35,23 @@ use super::score::{Cvss, Epss};
 const NVD_URL: &str = "https://services.nvd.nist.gov/rest/json/cves/2.0";
 /// FIRST EPSS API endpoint.
 const EPSS_URL: &str = "https://api.first.org/data/v1/epss";
-/// Most CVEs kept per product (old software can have hundreds).
+/// Most CVEs listed per product version (old software can have hundreds). The most urgent ones are
+/// kept, and the user is told how many were left out.
 const MAX_CVES_PER_PRODUCT: usize = 400;
+
+/// Safety cap while reading page after page: no product we detect has anywhere near this many CVEs.
+const MAX_FETCHED: usize = 20_000;
+
+/// One page of an NVD answer.
+pub struct NvdPage {
+    /// CVEs in the whole answer (all pages).
+    pub total: usize,
+    /// Entries on this page, including the ones we skip (rejected CVEs). The next page starts
+    /// after these; counting only the usable ones would read the same entries twice.
+    pub entries: usize,
+    /// The usable CVEs of this page.
+    pub records: Vec<CveRecord>,
+}
 
 /// One CVE, reduced to what the scanner needs.
 #[derive(Clone, Debug, PartialEq)]
@@ -98,8 +113,9 @@ impl VulnDb {
         VulnDb { agent, api_key, last_nvd: None }
     }
 
-    /// All CVEs that NVD lists as affecting this exact CPE (product + version).
-    pub fn cves_for_cpe(&mut self, cpe: &str, cancel: &AtomicBool) -> Result<Vec<CveRecord>, String> {
+    /// The CVEs that NVD lists as affecting this exact CPE (product + version), and how many were
+    /// left out because there are more than [`MAX_CVES_PER_PRODUCT`].
+    pub fn cves_for_cpe(&mut self, cpe: &str, cancel: &AtomicBool) -> Result<(Vec<CveRecord>, usize), String> {
         // `cpeName` + `isVulnerable` returns CVEs whose configurations mark
         // this product version as vulnerable (version ranges included). If
         // NVD rejects the name (not in its dictionary), fall back to
@@ -121,16 +137,15 @@ impl VulnDb {
                 return Err(format!("NVD answered HTTP {status}"));
             }
             let v: Value = serde_json::from_str(&body).map_err(|e| format!("NVD sent invalid data: {e}"))?;
-            let (total, records) = parse_nvd(&v);
-            let got = records.len();
-            out.extend(records);
-            start += got;
-            if got == 0 || start >= total || out.len() >= MAX_CVES_PER_PRODUCT {
+            let page = parse_nvd(&v);
+            out.extend(page.records);
+            start += page.entries;
+            if page.entries == 0 || start >= page.total || out.len() >= MAX_FETCHED {
                 break;
             }
         }
-        out.truncate(MAX_CVES_PER_PRODUCT);
-        Ok(out)
+        let left_out = keep_most_urgent(&mut out, MAX_CVES_PER_PRODUCT);
+        Ok((out, left_out))
     }
 
     /// Every CVE NVD lists for a product, all versions (for the offline
@@ -152,12 +167,10 @@ impl VulnDb {
                 return Err(format!("NVD answered HTTP {status}"));
             }
             let v: Value = serde_json::from_str(&body).map_err(|e| format!("NVD sent invalid data: {e}"))?;
-            let (total, records) = parse_nvd(&v);
-            let got = records.len();
-            out.extend(records);
-            start += got;
-            // Safety cap: no product we detect has anywhere near 20 000 CVEs.
-            if got == 0 || start >= total || out.len() >= 20_000 {
+            let page = parse_nvd(&v);
+            out.extend(page.records);
+            start += page.entries;
+            if page.entries == 0 || start >= page.total || out.len() >= MAX_FETCHED {
                 break;
             }
         }
@@ -177,7 +190,7 @@ impl VulnDb {
             return Err(format!("NVD answered HTTP {status}"));
         }
         let v: Value = serde_json::from_str(&body).map_err(|e| format!("NVD sent invalid data: {e}"))?;
-        Ok(parse_nvd(&v).1.into_iter().find(|r| r.id == id))
+        Ok(parse_nvd(&v).records.into_iter().find(|r| r.id == id))
     }
 
     /// EPSS scores for these CVE ids (missing ids simply have no score yet).
@@ -239,8 +252,22 @@ impl VulnDb {
 // Parsing (pure functions, unit-tested with NVD/FIRST-shaped documents)
 // ---------------------------------------------------------------------------
 
+/// Keep the `max` most urgent CVEs: known to be exploited first, then the highest CVSS score, then
+/// the newest. Returns how many were left out.
+fn keep_most_urgent(list: &mut Vec<CveRecord>, max: usize) -> usize {
+    let left_out = list.len().saturating_sub(max);
+    if left_out > 0 {
+        let score = |c: &CveRecord| c.cvss.as_ref().map_or(0.0, |x| x.score);
+        list.sort_by(|a, b| {
+            b.kev.cmp(&a.kev).then(score(b).total_cmp(&score(a))).then_with(|| b.published.cmp(&a.published))
+        });
+        list.truncate(max);
+    }
+    left_out
+}
+
 /// Parse one NVD API 2.0 page → (totalResults, records).
-pub fn parse_nvd(v: &Value) -> (usize, Vec<CveRecord>) {
+pub fn parse_nvd(v: &Value) -> NvdPage {
     let total = v["totalResults"].as_u64().unwrap_or(0) as usize;
     let mut out = Vec::new();
     for item in v["vulnerabilities"].as_array().into_iter().flatten() {
@@ -276,7 +303,7 @@ pub fn parse_nvd(v: &Value) -> (usize, Vec<CveRecord>) {
             epss: None,
         });
     }
-    (total, out)
+    NvdPage { total, entries: v["vulnerabilities"].as_array().map_or(0, Vec::len), records: out }
 }
 
 /// Prefer CVSS v4.0, then v3.1, v3.0, v2; within a version prefer NVD's own
@@ -600,8 +627,9 @@ mod tests {
 
     #[test]
     fn parses_nvd() {
-        let (total, r) = parse_nvd(&sample_nvd());
-        assert_eq!(total, 2);
+        let page = parse_nvd(&sample_nvd());
+        assert_eq!((page.total, page.entries), (2, 3)); // one entry has an invalid id
+        let r = page.records;
         assert_eq!(r.len(), 2);
         assert_eq!(r[0].id, "CVE-2024-6387");
         assert!(r[0].description.starts_with("A signal handler"));
@@ -614,6 +642,30 @@ mod tests {
         assert!(r[1].kev);
         assert!(!r[1].description.contains('\u{1b}'));
         assert_eq!(r[1].published.as_deref(), Some("2023-07-20"));
+    }
+
+    /// Rejected CVEs are skipped but still count for finding the next page.
+    #[test]
+    fn rejected_cves_count_as_entries() {
+        let mut v = sample_nvd();
+        v["vulnerabilities"][0]["cve"]["vulnStatus"] = json!("Rejected");
+        let page = parse_nvd(&v);
+        assert_eq!((page.entries, page.records.len()), (3, 1));
+    }
+
+    #[test]
+    fn the_most_urgent_cves_are_kept() {
+        let base = parse_nvd(&sample_nvd()).records.remove(0);
+        let rec = |id: &str, kev: bool, score: f32| CveRecord {
+            id: id.into(),
+            kev,
+            cvss: Some(Cvss { version: "3.1".into(), score, vector: String::new() }),
+            ..base.clone()
+        };
+        let mut l = vec![rec("low", false, 2.0), rec("exploited", true, 5.0), rec("high", false, 9.8)];
+        assert_eq!(keep_most_urgent(&mut l, 2), 1);
+        assert_eq!(l.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), ["exploited", "high"]);
+        assert_eq!(keep_most_urgent(&mut l, 2), 0);
     }
 
     #[test]
@@ -665,7 +717,7 @@ mod tests {
                 {"vulnerable": true, "criteria": "broken"}
             ]}]}]
         }}]});
-        let (_, r) = parse_nvd(&v);
+        let r = parse_nvd(&v).records;
         assert_eq!(r[0].rules.len(), 1);
         assert!(r[0].rules[0].matches("openbsd", "openssh", "9.6", "p1"));
     }

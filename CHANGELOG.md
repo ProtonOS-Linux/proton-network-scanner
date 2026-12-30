@@ -1,5 +1,27 @@
 # Changelog
 
+## 1.6.1 — 2026-12-30
+
+Fixes from a full code review of 1.6.0.
+
+### Security
+- **Printers no longer print junk pages during a vulnerability assessment.** Raw printing ports (9100–9107) are only
+  reported as open; nothing is sent to them. The same goes for the industrial control ports 102, 502, 20000 and
+  44818, because some of those devices stop working when they receive something unexpected.
+- **Windows installer:** the Windows tool that sets the firewall rule is started by its full path, so a fake
+  `netsh.exe` next to the installer (in Downloads) can't run as administrator.
+- Reports, device lists and exported databases are saved readable only by you (Linux).
+- A crafted offline database file can't use up the computer's memory anymore: it is read piece by piece, with limits.
+- Updated libraries, which fixes 4 known vulnerabilities in them.
+
+### Fixed
+- The Excel report no longer fails when one vulnerability affects thousands of hosts: a cell shows as many as fit
+  and how many more there are. Every host is on the *Findings* sheet.
+- When a product has more than 400 known CVEs, the most urgent ones are listed (known to be exploited first, then the
+  highest CVSS score) and a note says how many there are. Before, the list was cut without a word.
+- Reports name the vulnerability database that was really used. "Looked up online" could appear when NVD could not be
+  reached and the offline database was used.
+
 ## 1.6.0 — 2026-11-06
 
 ### New

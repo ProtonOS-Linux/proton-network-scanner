@@ -92,6 +92,11 @@
     <binary>proton-ip-scanner</binary>
   </provides>
   <releases>
+    <release version="1.6.1" date="2026-12-30" urgency="high">
+      <description>
+        <p>Security fixes from a full code review: assessments no longer make network printers print junk pages, saved reports are private, and large Excel reports work.</p>
+      </description>
+    </release>
     <release version="1.6.0" date="2026-11-06">
       <description>
         <p>Mark findings as reviewed and add comments, both shown in the PDF and Excel reports. The folder opens after a report is saved, and the offline database folder can be opened from the Database menu.</p>

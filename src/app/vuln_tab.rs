@@ -125,6 +125,8 @@ pub struct VulnTab {
     findings: Vec<Finding>,
     hosts: usize,
     notes: Vec<String>,
+    /// Where the CVE data really came from, when it differs from what was chosen.
+    cve_data: Option<String>,
     top: Vec<TopItem>,
     duration_secs: f64,
     demo: bool,
@@ -160,6 +162,7 @@ impl VulnTab {
             findings: Vec::new(),
             hosts: 0,
             notes: Vec::new(),
+            cve_data: None,
             top: Vec::new(),
             duration_secs: 0.0,
             demo: false,
@@ -194,6 +197,7 @@ impl VulnTab {
         self.services.clear();
         self.findings.clear();
         self.notes.clear();
+        self.cve_data = None;
         self.top.clear();
         self.hosts = 0;
         self.selected = None;
@@ -274,6 +278,7 @@ impl VulnTab {
                     changed = true;
                 }
                 Ok(VulnEvent::Note(n)) => self.notes.push(n),
+                Ok(VulnEvent::CveData(d)) => self.cve_data = Some(d),
                 Ok(VulnEvent::Finished) | Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                     finished = true;
                     break;
@@ -322,7 +327,7 @@ impl VulnTab {
             speed,
             duration_secs: self.duration_secs,
             hosts: self.hosts,
-            cve_data: vuln::cve_data_label(source),
+            cve_data: self.cve_data.clone().unwrap_or_else(|| vuln::cve_data_label(source)),
             services: &self.services,
             findings: &self.findings,
             top10: &self.top,

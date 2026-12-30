@@ -1,4 +1,4 @@
-# Security & resource review — Proton IP Scanner 1.6.0
+# Security & resource review — Proton IP Scanner 1.6.1
 
 Reviewed: 2026-11-06 · Scope: all code in `src/`, the dependency tree (413 crates in `Cargo.lock`), packaging.
 Covers 1.0, the 1.1 additions (vulnerability scanner, reports, ping test, mDNS/LLMNR names), the 1.2 additions
@@ -44,7 +44,8 @@ pointer test and mutation fuzzing (`names::tests::mutated_replies_never_panic`).
 * TLS is always verified against the operating system trust store (`rustls-platform-verifier`).
 * JSON is parsed with `serde_json` (memory-safe); response size is capped (NVD 64 MiB, EPSS 4 MiB).
 * CVE ids must match `CVE-YYYY-NNNN…`; scores are clamped to 0–10 / 0–1; descriptions are cleaned
-  and capped at 2 000 chars; at most 400 CVEs per product are kept.
+  and capped at 2 000 chars; at most 400 CVEs per product version are listed, the most urgent ones, with a note
+  when there are more.
 * Reference links are kept only if they start with `http://` or `https://` (no `javascript:`,
   `file:` …), so clicking one in the app cannot run anything.
 * The NVD API key (optional) is checked to contain only letters, digits and `-`, is sent only to
@@ -58,6 +59,10 @@ computer.** Online lookups can be switched off (checkbox / `--offline`).
 ### 5. Probing scanned devices — non-destructive by design
 * Configuration checks only read what services send, or send fixed read-only requests (`INFO server`
   to Redis, `version` to memcached, `GET /` to web servers, VNC version handshake).
+* Some devices act on whatever they receive. Up to 1.6.0, the question sent to silent ports also reached raw
+  printing ports, and many printers print it. Since 1.6.1 **nothing is sent** to 9100–9107 (printers) and to 102,
+  502, 20000 and 44818 (industrial control); they are only reported as open (`detect::hands_off`). An unknown
+  device that listens on another port can still receive one short question.
 * "Safe login checks" (on by default, can be switched off) try only *documented anonymous access*:
   FTP user `anonymous`, MQTT connect without credentials. No password guessing, no writes, immediate
   logout. Nothing is exploited.
