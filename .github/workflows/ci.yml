@@ -123,7 +123,7 @@ jobs:
           mkdir -p out
           cp target/debian/*.deb out/ 2>/dev/null || cp target/x86_64-unknown-linux-gnu/debian/*.deb out/
           tar -C target/x86_64-unknown-linux-gnu/release -czf "out/proton-ip-scanner-$v-linux-x86_64.tar.gz" proton-ip-scanner
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: linux
           path: out/*
@@ -151,7 +151,7 @@ jobs:
           [IO.File]::WriteAllBytes("cert.pfx", [Convert]::FromBase64String($env:WINDOWS_CERT_PFX))
           $signtool = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe" | Select-Object -Last 1
           & $signtool.FullName sign /f cert.pfx /p $env:WINDOWS_CERT_PASSWORD /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 target\release\proton-ip-scanner.exe
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows-exe
           path: target/release/proton-ip-scanner.exe
@@ -190,7 +190,7 @@ jobs:
               -t http://timestamp.digicert.com -in "$f" -out "$f.signed" && mv "$f.signed" "$f"
           done
           rm -f cert.pfx
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows
           path: out/*
